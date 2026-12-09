@@ -1,6 +1,6 @@
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.error import HTTPError
 
 from create import prepare_release, publish
@@ -67,6 +67,38 @@ class ReleaseTests(unittest.TestCase):
             publish("owner/repo", payload)
 
 
+    @patch("create.complete_release_notes", new=lambda repository, payload: payload["body"])
+    @patch("create.api")
+    def test_missing_tag_checks_ref_without_resolving_missing_commit(self, api):
+        payload = self.prepare()
+
+        def respond(path, data=None):
+            if path in ["/repos/owner/repo/releases/tags/v2.5.0",
+                        "/repos/owner/repo/git/ref/tags/v2.5.0"]:
+                raise HTTPError("url", 404, "Not Found", {}, None)
+            if path == "/repos/owner/repo/commits/v2.5.0":
+                raise HTTPError("url", 422, "No commit found for SHA", {}, None)
+            return {"html_url": "new"}
+
+        api.side_effect = respond
+        publish("owner/repo", payload)
+        self.assertEqual(api.call_args_list, [
+            call("/repos/owner/repo/releases/tags/v2.5.0"),
+            call("/repos/owner/repo/git/ref/tags/v2.5.0"),
+            call("/repos/owner/repo/releases", payload),
+        ])
+
+    @patch("create.api")
+    def test_tag_lookup_errors_do_not_publish(self, api):
+        for code in [403, 422, 500]:
+            with self.subTest(code=code):
+                api.reset_mock()
+                api.side_effect = [HTTPError("url", 404, "missing release", {}, None),
+                                   HTTPError("url", code, "tag lookup failed", {}, None)]
+                with self.assertRaises(HTTPError):
+                    publish("owner/repo", self.prepare())
+                self.assertEqual(api.call_count, 2)
+
     def test_invalid_version_and_missing_merge_commit_fail(self):
         for config in ["", "manifest: { version: 'invalid' }", "// manifest: { version: '1.0.0' }", "manifest: {}, other: { version: '9.9.9' }"]:
             with self.subTest(config=config), self.assertRaises(ValueError):
@@ -109,12 +141,12 @@ class ReleaseTests(unittest.TestCase):
     @patch("create.api")
     def test_existing_tag_must_target_merge_commit(self, api):
         missing = HTTPError("url", 404, "missing", {}, None)
-        api.side_effect = [missing, {"sha": "another-sha"}]
+        api.side_effect = [missing, {"object": {"type": "commit"}}, {"sha": "another-sha"}]
         with self.assertRaises(ValueError):
             publish("owner/repo", self.prepare())
-        self.assertEqual(api.call_count, 2)
+        self.assertEqual(api.call_count, 3)
         api.reset_mock()
-        api.side_effect = [missing, {"sha": "merged-sha"}, {"html_url": "new"}]
+        api.side_effect = [missing, {"object": {"type": "tag"}}, {"sha": "merged-sha"}, {"html_url": "new"}]
         publish("owner/repo", self.prepare())
         api.assert_called_with("/repos/owner/repo/releases", self.prepare())
 

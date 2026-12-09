@@ -126,11 +126,15 @@ def publish(repository, payload):
         return
     # target_commitish does not change an existing tag: reject a different target.
     try:
-        tagged = api(f"/repos/{repository}/commits/{payload['tag_name']}")
+        api(f"/repos/{repository}/git/ref/tags/{payload['tag_name']}")
     except HTTPError as error:
         if error.code != 404:
             raise
     else:
+        # Resolve the tag to a commit only after confirming the ref exists.
+        # The commits endpoint returns 422, rather than 404, for a missing tag.
+        # It also peels annotated tags, so compare the resolved commit SHA.
+        tagged = api(f"/repos/{repository}/commits/{payload['tag_name']}")
         if tagged["sha"] != payload["target_commitish"]:
             raise ValueError("Existing release tag points to a different commit")
     payload = {**payload, "body": complete_release_notes(repository, payload)}
